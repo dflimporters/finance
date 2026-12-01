@@ -160,7 +160,7 @@ tr.exp td{background:#FBFCFE}
 <body>
 <header class="hdr">
 <div class="topbar"><img src="https://hzagwndglwhcepsirafi.supabase.co/storage/v1/object/public/Assets/DFL%20Logo%20Blue_White.png" alt="DFL Importers"><span id="who"></span><button class="btn ghost small hidden" id="signout">Sign out</button></div>
-<nav class="tabs" aria-label="AR sections"><a class="on" href="index.html">Aging</a><a href="collections.html">Collections</a><a href="bad-goods/queue.html">Bad Goods</a><a href="missing-invoices/index.html">Missing Invoices</a><a href="rc-check/index.html">RC Returns</a></nav>
+<nav class="tabs" aria-label="AR sections"><a class="on" href="index.html">Aging</a><a href="collections.html">Collections</a><a href="bad-goods/queue.html">Bad Goods</a><a href="missing-invoices/index.html">Missing Invoices</a><a href="rc-check/index.html" data-private style="display:none">RC Returns</a><a href="bad-goods-credits/index.html" data-private style="display:none">Bad Goods Credits</a></nav>
 </header>
 <div class="gate hidden" id="gate"></div>
 <div class="page hidden" id="app">
@@ -1027,6 +1027,23 @@ async function start(){
   init({ id: session.user.id, full_name: access.name, role: access.level });
 }
 start();
+})();
+</script>
+<script>
+/* Shows the private tabs (RC Returns, Bad Goods Credits) only to people on the RC access list. The functions enforce access too; this only hides the links. */
+(function(){
+  var URL='https://hzagwndglwhcepsirafi.supabase.co', KEY='sb_publishable_5rAinfDT1K9kwEQnqYwlOA_-C5tk_6h', tries=0;
+  function show(){ document.querySelectorAll('.tabs a[data-private]').forEach(function(a){ a.style.display=''; }); }
+  function check(){
+    tries++;
+    var t=null; try{ var s=JSON.parse(localStorage.getItem('dfl-ar-aging-auth')||'null'); t=s&&(s.access_token||(s.currentSession&&s.currentSession.access_token)); }catch(e){}
+    if(!t){ if(tries<3) setTimeout(check,2500); return; }
+    fetch(URL+'/rest/v1/rpc/rc_has_access',{method:'POST',headers:{apikey:KEY,Authorization:'Bearer '+t,'Content-Type':'application/json'},body:'{}'})
+      .then(function(r){ return r.ok?r.json():null; })
+      .then(function(ok){ if(ok===true) show(); else if(ok===null&&tries<3) setTimeout(check,2500); })
+      .catch(function(){ if(tries<3) setTimeout(check,2500); });
+  }
+  check();
 })();
 </script>
 </body>
