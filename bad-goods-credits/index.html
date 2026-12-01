@@ -279,7 +279,6 @@ button{font:inherit;color:inherit;cursor:pointer}
     <button class="linkbtn" id="refBtn" type="button"><svg class="ic" width="16" height="16"><use href="#i-refresh"/></svg>Refresh</button>
   </div>
   <section id="view"></section>
-  <div class="foot"><button class="linkbtn" id="chkBtn" type="button">Check the connection to Acumatica</button></div>
 </main>
 
 <div class="dock hidden" id="dock"><div class="in" id="dockIn"></div></div>
@@ -488,21 +487,6 @@ async function stopQueue(){
   if (!yes) return;
   try { const r = await bg('cancel_queue'); toast((r.cancelled || 0) + ' taken out of the line'); await poll(); } catch (e) { toast(e.message, 'err'); }
 }
-
-// ---------- connection check ----------
-$('chkBtn').addEventListener('click', async e => {
-  await busy(e.currentTarget, async () => {
-    try {
-      const r = (await bg('discover')).summary;
-      const row = (k, v) => '<div class="pre" style="margin-top:6px"><b>' + esc(k) + '</b><br>' + esc(v) + '</div>';
-      sheet('Connection check', '<div class="meta">Read-only. Nothing is changed in Acumatica.</div>' +
-        row('Signed in as', (r.login.username || '?') + ' on ' + (r.login.tenant || '?')) +
-        row('Approve action for Invoices and Memos', r.approve_path ? 'Found: ' + r.approve_path : 'Not found. Hold removal and release work, but approval needs the Acumatica admin to add an Approve action to the Invoice entity (AR301000) in the DFL endpoint. Invoice actions seen: ' + ((r.invoice_actions || []).join(', ') || 'none')) +
-        row('Credit memos with a Bad Goods line', r.memos.total + ' waiting (' + r.memos.by_status['On Hold'] + ' on hold, ' + r.memos.by_status['Pending Approval'] + ' awaiting approval, ' + r.memos.by_status['Balanced'] + ' ready to release)') +
-        '<div class="meta" style="margin-top:8px">Check #' + esc(String((r.id)||'')) + ' took ' + Math.round((r.total_ms || 0) / 100) / 10 + ' seconds.</div>', '');
-    } catch (err) { toast(err.message, 'err'); }
-  });
-});
 
 // ---------- sign-in ----------
 const MS_LOGO = '<svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><path fill="#f25022" d="M1 1h9v9H1z"/><path fill="#7fba00" d="M11 1h9v9h-9z"/><path fill="#00a4ef" d="M1 11h9v9H1z"/><path fill="#ffb900" d="M11 11h9v9h-9z"/></svg>';
