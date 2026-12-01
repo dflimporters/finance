@@ -235,6 +235,16 @@ button{font:inherit;color:inherit;cursor:pointer}
 .rng button{border:1px solid var(--line2);background:#fff;border-radius:999px;padding:8px 14px;font:700 12px var(--hf);color:var(--ink2);min-height:40px}
 .rng button small{opacity:.7;margin-left:3px}
 .rng button.on{background:var(--navy);border-color:var(--navy);color:#fff}
+.yr{margin-top:16px}
+.ghd{width:100%;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;text-align:left;box-shadow:var(--sh);min-height:56px;transition:background .15s}
+.ghd:hover{background:#F7F9FD}
+.ghd b{font:800 15px var(--hf);display:block}.ghd small{display:block;color:var(--ink2);font-size:12.5px;margin-top:1px}
+.ghd .chev{margin-left:auto;font:700 22px/1 var(--hf);color:var(--ink3);transition:transform .2s}
+.ghd[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.ghd.year{background:var(--navy);border-color:var(--navy);color:#fff}.ghd.year:hover{background:var(--navy2)}.ghd.year small{color:#C9D4EE}.ghd.year .chev{color:#C9D4EE}
+.gbody{margin:10px 0 2px}
+.mon{margin-bottom:10px}.mon .cards{margin-top:10px}
+.nonum{margin-top:8px;font-size:12.5px;color:var(--amber-d);background:var(--amber-t);border-radius:8px;padding:5px 9px;display:inline-block}
 </style>
 </head>
 <body>
@@ -349,6 +359,7 @@ let qmap = {};            // ref -> { status: 'queued' | 'running', pos, steps }
 let runState = {};        // ref -> { msg, tone }: the last outcome that needs a look
 let applied = {};         // ref -> finished_at of the last finished run already applied here
 let pollTimer = null, pollBusy = false;
+let openY = {}, openM = {};   // which years / months are expanded (the newest is open by default)
 const DAYS = { '30': 30, '90': 90, all: 0 };
 const KEYS = ['remove_hold', 'approve', 'release'];
 // What is on screen: newest first, limited to the chosen age. Process all only ever acts on this list.
@@ -357,6 +368,7 @@ function visible(){ if (!data) return []; const d = DAYS[range]; const cut = d ?
 const STEP_IDX = { 'On Hold': 0, 'Pending Approval': 1, 'Balanced': 2 };
 const STEP_LABEL = ['Remove hold', 'Approve', 'Release'];
 
+const canGo = () => !!data && data.live_enabled && !!(data.history && data.history.complete);
 function stepBar(i, q){
   const idx = STEP_IDX[i.status] ?? 0, steps = q && q.steps ? q.steps : null;
   const done = KEYS.map((k, n) => n < idx || (steps && ['done', 'ran'].includes((steps.find(x => x.step === k) || {}).status)));
@@ -364,17 +376,18 @@ function stepBar(i, q){
   return '<div class="stepbar">' + STEP_LABEL.map((l, n) => '<div class="' + (done[n] ? 'd' : n === cur ? 'c' : '') + '">' + (done[n] ? ic('ok', 13) : n === cur ? '<span class="sp"></span>' : '') + esc(l) + '</div>').join('') + '</div>';
 }
 function cardHtml(i){
-  const q = qmap[i.ref], st = runState[i.ref];
+  const q = qmap[i.ref], st = runState[i.ref], dups = i.dups || [];
   const msg = q ? '' : (st ? st.msg : (i.last_run && i.last_run.message && /failed|waiting|refused/.test(i.last_run.outcome || '') ? i.last_run.message : ''));
   const tn = st ? st.tone : (i.last_run && i.last_run.outcome === 'waiting' ? 'review' : 'block');
-  const tone = q ? '' : msg ? (tn === 'review' ? 'warn' : 'bad') : 'ok';
+  const tone = q ? '' : (dups.length || msg) ? (!dups.length && tn === 'review' ? 'warn' : 'bad') : 'ok';
   const bad = i.bad_lines.slice(0, 2).map(b => '<span class="badline">' + esc(b) + '</span>').join('');
   const chip = q ? (q.status === 'running' ? '<span class="chip info"><span class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:2px"></span>Working on it</span>' : '<span class="chip info">' + ic('clock', 13) + 'In line · #' + q.pos + '</span>') : '';
   return '<div class="card ' + tone + '" data-ref="' + esc(i.ref) + '"><div class="ctop"><div class="who"><div class="cust">' + esc(i.customer_name || i.customer_id || 'Unknown customer') + '</div>' +
     '<div class="meta">' + esc(i.ref) + (i.date ? ' · ' + esc(dshort(i.date)) : '') + ' · ' + i.line_count + ' line' + (i.line_count === 1 ? '' : 's') + '</div></div><div class="amt">' + money(i.total) + '</div></div>' +
-    '<div class="lines">' + bad + (i.bad_lines.length > 2 ? '<span class="line">+' + (i.bad_lines.length - 2) + ' more</span>' : '') + '</div>' + stepBar(i, q) +
+    '<div class="lines">' + bad + (i.bad_lines.length > 2 ? '<span class="line">+' + (i.bad_lines.length - 2) + ' more</span>' : '') + '</div>' + (i.no_number ? '<div class="nonum">No number found after Bad Goods</div>' : '') + stepBar(i, q) +
+    (dups.length ? '<div class="issues"><div class="issue block">' + ic('x') + '<div><b>Repeated number</b>' + dups.slice(0, 2).map(c => 'Number ' + esc(c.number) + ' is also on ' + esc(c.ref) + (c.date ? ' (' + esc(dshort(c.date)) + ')' : '') + '.').join(' ') + ' The same number cannot be used twice within 2 years. Fix it on the memo in Acumatica, then Refresh.</div></div></div>' : '') +
     (msg ? '<div class="issues"><div class="issue ' + (tn === 'review' ? 'review' : 'block') + '">' + ic(tn === 'review' ? 'clock' : 'x') + '<div>' + esc(plain(msg)) + '</div></div></div>' : '') +
-    '<div class="cactions"><span class="grow"></span>' + (q ? chip : '<button class="btn sm green" type="button" data-run="' + esc(i.ref) + '"' + (data.live_enabled ? '' : ' disabled') + '>' + ic('play', 16) + (msg ? 'Try again' : 'Process') + '</button>') + '</div></div>';
+    '<div class="cactions"><span class="grow"></span>' + (q ? chip : dups.length ? '<span class="chip bad">' + ic('x', 13) + 'Blocked</span>' : '<button class="btn sm green" type="button" data-run="' + esc(i.ref) + '"' + (canGo() ? '' : ' disabled') + '>' + ic('play', 16) + (msg ? 'Try again' : 'Process') + '</button>') + '</div></div>';
 }
 function render(){
   if (!data) { $('view').innerHTML = loadErr ? '<div class="issue block">' + ic('x') + '<div>' + esc(loadErr) + '</div></div>' : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>'; setDock(''); return; }
@@ -382,22 +395,35 @@ function render(){
   let h = '';
   if (!data.live_enabled) h += '<div class="banner2 warn">Live processing is switched off, so nothing can be changed in Acumatica yet.</div>';
   if (!data.approve_available) h += '<div class="banner2 warn"><b>Approval is not available to the API yet.</b> Processing removes the hold, then each credit memo waits at Pending Approval until the Acumatica admin adds an Approve action to the Invoice entity (Invoices and Memos), or you approve it in Acumatica.</div>';
+  if (data.history && !data.history.complete) h += '<div class="runbar"><span class="spinner"></span><div style="flex:1"><b>Checking for repeated Bad Goods numbers</b><small>Reading the last 3 years of credit memos: ' + data.history.done + ' of ' + data.history.total + ' periods done. Processing opens when it finishes, about a few minutes the first time.' + (data.history.error ? ' Last problem: ' + esc(data.history.error) : '') + '</small></div></div>';
   const qv = Object.values(qmap), nRun = qv.filter(x => x.status === 'running').length, nWait = qv.filter(x => x.status === 'queued').length;
   if (qv.length) h += '<div class="runbar"><span class="spinner"></span><div style="flex:1"><b>' + (nRun ? 'Working through the queue' : 'Starting the queue') + '</b><small>' + nWait + ' in line. You can close this page, it keeps going.</small></div>' + (nWait ? '<button class="btn light sm" id="stopQ" type="button">Stop</button>' : '') + '</div>';
   h += '<div class="strip3"><div class="kp ' + (by('On Hold').length ? 'hot' : '') + '"><b>' + by('On Hold').length + '</b><small>On hold</small></div><div class="kp ' + (by('Pending Approval').length ? 'hot' : '') + '"><b>' + by('Pending Approval').length + '</b><small>Awaiting approval</small></div><div class="kp ' + (by('Balanced').length ? 'hot' : '') + '"><b>' + by('Balanced').length + '</b><small>Ready to release</small></div></div>';
   const cnt = d => d ? all.filter(i => (i.date || '') >= new Date(Date.now() - d * 864e5).toISOString().slice(0, 10)).length : all.length;
   h += '<div class="rng" role="group" aria-label="Show credit memos from">' + [['30', 'Last 30 days'], ['90', 'Last 90 days'], ['all', 'All']].map(([k, l]) => '<button type="button" data-range="' + k + '" class="' + (range === k ? 'on' : '') + '">' + l + ' <small>' + cnt(DAYS[k]) + '</small></button>').join('') + '</div>';
   if (!it.length) h += '<div class="empty" style="margin-top:12px"><div class="eic">' + ic('ok', 24) + '</div><b style="font:700 15px var(--hf);color:var(--ink)">' + (all.length ? 'Nothing in this period' : 'All caught up') + '</b><div style="margin-top:2px">' + (all.length ? all.length + ' older credit memo' + (all.length === 1 ? ' is' : 's are') + ' hidden. Choose a longer period above to see them.' : 'No Bad Goods credit memos are waiting.') + '</div></div>';
-  for (const [s, title, cls] of [['On Hold', 'On hold', 'warn'], ['Pending Approval', 'Awaiting approval', 'warn'], ['Balanced', 'Ready to release', 'ok']]) {
-    const l = by(s); if (l.length) h += '<div class="sec ' + cls + '">' + title + ' <span class="n">' + l.length + '</span></div><div class="cards">' + l.map(cardHtml).join('') + '</div>';
-  }
+  // Year > Month groups, newest first. The newest year and month are open; the others open with a tap.
+  const groups = {}; it.forEach(i => { const d = i.date || '0000-00-00', y = d.slice(0, 4), m = d.slice(0, 7); ((groups[y] = groups[y] || {})[m] = groups[y][m] || []).push(i); });
+  const years = Object.keys(groups).sort().reverse(), monName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-JM', { month: 'long', year: 'numeric' });
+  const sum = l => l.reduce((x, i) => x + (i.total || 0), 0), blocked = l => l.filter(i => (i.dups || []).length).length;
+  years.forEach((y, yi) => {
+    const months = Object.keys(groups[y]).sort().reverse(), yItems = months.flatMap(m => groups[y][m]), yOpen = openY[y] !== undefined ? openY[y] : yi === 0;
+    h += '<div class="yr"><button type="button" class="ghd year" data-y="' + y + '" aria-expanded="' + yOpen + '"><div><b>' + y + '</b><small>' + yItems.length + ' credit memo' + (yItems.length === 1 ? '' : 's') + ' · ' + money(sum(yItems)) + '</small></div><span class="chev">›</span></button>';
+    if (yOpen) h += '<div class="gbody">' + months.map((m, mi) => {
+      const l = groups[y][m].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ref.localeCompare(a.ref)), mOpen = openM[m] !== undefined ? openM[m] : (yi === 0 && mi === 0), nb = blocked(l);
+      return '<div class="mon"><button type="button" class="ghd" data-m="' + m + '" aria-expanded="' + mOpen + '"><div><b>' + esc(monName(m)) + '</b><small>' + l.length + ' credit memo' + (l.length === 1 ? '' : 's') + ' · ' + money(sum(l)) + (nb ? ' · ' + nb + ' repeated number' + (nb === 1 ? '' : 's') : '') + '</small></div><span class="chev">›</span></button>' + (mOpen ? '<div class="cards">' + l.map(cardHtml).join('') + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+    h += '</div>';
+  });
   if (data.done && data.done.length) h += '<div class="sec ok">Released recently <span class="n">' + data.done.length + '</span></div><div class="cards">' + data.done.slice(0, 12).map(d => '<div class="card ok"><div class="ctop"><div class="who"><div class="cust">' + esc(d.customer_name || d.customer_id || 'Credit memo') + '</div><div class="meta">' + esc(d.ref) + ' · ' + esc(when(d.finished_at)) + '</div></div><div class="amt">' + money(d.total) + '</div></div><div style="margin-top:8px"><span class="chip ok">' + ic('ok', 13) + 'Released</span></div></div>').join('') + '</div>';
   $('view').innerHTML = h;
   document.querySelectorAll('[data-run]').forEach(b => b.onclick = () => queueOne(b.dataset.run, b));
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { range = b.dataset.range; render(); });
+  document.querySelectorAll('[data-y]').forEach(b => b.onclick = () => { openY[b.dataset.y] = b.getAttribute('aria-expanded') !== 'true'; render(); });
+  document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { openM[b.dataset.m] = b.getAttribute('aria-expanded') !== 'true'; render(); });
   const st = $('stopQ'); if (st) st.onclick = stopQueue;
-  const open = it.filter(i => !qmap[i.ref]), total = open.reduce((s, i) => s + (i.total || 0), 0);
-  setDock(open.length ? '<div class="info"><b>' + open.length + ' not queued · ' + money(total) + '</b><small>Remove hold, approve and release. Not applied to invoices.</small></div><button class="btn green" id="goAll" type="button"' + (data.live_enabled ? '' : ' disabled') + '>' + ic('play') + 'Process all (' + open.length + ')</button>' : '');
+  const open = it.filter(i => !qmap[i.ref] && !(i.dups || []).length), total = open.reduce((s, i) => s + (i.total || 0), 0);
+  setDock(open.length ? '<div class="info"><b>' + open.length + ' not queued · ' + money(total) + '</b><small>Remove hold, approve and release. Not applied to invoices.</small></div><button class="btn green" id="goAll" type="button"' + (canGo() ? '' : ' disabled') + '>' + ic('play') + 'Process all (' + open.length + ')</button>' : '');
   const g = $('goAll'); if (g) g.onclick = processAll;
 }
 async function load(spin){
@@ -417,6 +443,7 @@ async function poll(){
     const m = {}; let pos = 0;
     (q.items || []).forEach(it => { m[it.ref] = { status: it.status, steps: it.steps, pos: it.status === 'queued' ? ++pos : 0 }; });
     qmap = m;
+    if (q.history && data) { const was = !!(data.history && data.history.complete); data.history = q.history; if (!was && q.history.complete) { render(); load(false); } }
     if (data) for (const r of q.recent || []) {
       if (qmap[r.ref] || (applied[r.ref] && applied[r.ref] >= r.finished_at)) continue;
       applied[r.ref] = r.finished_at;
@@ -425,17 +452,17 @@ async function poll(){
     }
     render();
   } catch (e) { /* the next poll tries again */ }
-  finally { pollBusy = false; if (Object.keys(qmap).length) pollTimer = setTimeout(poll, 3000); }
+  finally { pollBusy = false; if (Object.keys(qmap).length) pollTimer = setTimeout(poll, 3000); else if (data && data.history && !data.history.complete) pollTimer = setTimeout(poll, 8000); }
 }
 async function queueOne(ref, btn){
-  if (!data.live_enabled) return toast('Live processing is switched off.', 'err');
+  if (!canGo()) return toast(data.live_enabled ? 'Still checking for repeated numbers. Try again in a few minutes.' : 'Live processing is switched off.', 'err');
   await busy(btn, async () => {
     try { await bg('queue', { refs: [ref] }); delete runState[ref]; qmap[ref] = { status: 'queued', pos: Object.keys(qmap).length + 1 }; render(); toast('Added to the queue', 'ok'); poll(); }
     catch (e) { toast(e.message, 'err'); }
   });
 }
 async function processAll(){
-  const items = visible().filter(i => !qmap[i.ref]); if (!items.length) return;
+  const items = visible().filter(i => !qmap[i.ref] && !(i.dups || []).length); if (!items.length) return;
   const oldest = items.reduce((m, i) => (i.date && (!m || i.date < m)) ? i.date : m, ''); const periodTxt = range === 'all' ? 'ALL ages' : range === '90' ? 'the last 90 days' : 'the last 30 days';
   const total = items.reduce((s, i) => s + (i.total || 0), 0), mins = Math.max(1, Math.ceil(items.length * 10 / 60));
   const yes = await confirmBox({ icon: 'play', tone: 'ok', title: 'Process ' + items.length + ' credit memo' + (items.length === 1 ? '' : 's') + '?',
