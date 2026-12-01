@@ -344,32 +344,37 @@ function sheet(title, bodyHtml, footHtml){
 function setDock(html){ const d = $('dock'); if (!html) { d.classList.add('hidden'); $('dockIn').innerHTML = ''; return; } $('dockIn').innerHTML = html; d.classList.remove('hidden'); }
 
 // ---------- state ----------
-let data = null, running = null, runState = {}, loadErr = '', range = '30';
+let data = null, loadErr = '', range = '30';
+let qmap = {};            // ref -> { status: 'queued' | 'running', pos, steps }: what the server is working on right now
+let runState = {};        // ref -> { msg, tone }: the last outcome that needs a look
+let applied = {};         // ref -> finished_at of the last finished run already applied here
+let pollTimer = null, pollBusy = false;
 const DAYS = { '30': 30, '90': 90, all: 0 };
+const KEYS = ['remove_hold', 'approve', 'release'];
 // What is on screen: newest first, limited to the chosen age. Process all only ever acts on this list.
 function visible(){ if (!data) return []; const d = DAYS[range]; const cut = d ? new Date(Date.now() - d * 864e5).toISOString().slice(0, 10) : '';
-  return data.items.filter(i => !d || (i.date || '') >= cut).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ref.localeCompare(a.ref)); }   // runState[ref] = { busy, msg, tone }
+  return data.items.filter(i => !d || (i.date || '') >= cut).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.ref.localeCompare(a.ref)); }
 const STEP_IDX = { 'On Hold': 0, 'Pending Approval': 1, 'Balanced': 2 };
 const STEP_LABEL = ['Remove hold', 'Approve', 'Release'];
-const STOP_ALL = /busy with another job|sign-in failed|login is not set up|Refusing to write|No connection/i;
 
-function stepBar(i, state){
-  const idx = STEP_IDX[i.status] ?? 0;
-  return '<div class="stepbar">' + STEP_LABEL.map((l, n) => {
-    const cls = n < idx ? 'd' : (n === idx && state && state.busy) ? 'c' : '';
-    return '<div class="' + cls + '">' + (n < idx ? ic('ok', 13) : (n === idx && state && state.busy) ? '<span class="sp"></span>' : '') + esc(l) + '</div>';
-  }).join('') + '</div>';
+function stepBar(i, q){
+  const idx = STEP_IDX[i.status] ?? 0, steps = q && q.steps ? q.steps : null;
+  const done = KEYS.map((k, n) => n < idx || (steps && ['done', 'ran'].includes((steps.find(x => x.step === k) || {}).status)));
+  const cur = q && q.status === 'running' ? done.indexOf(false) : -1;
+  return '<div class="stepbar">' + STEP_LABEL.map((l, n) => '<div class="' + (done[n] ? 'd' : n === cur ? 'c' : '') + '">' + (done[n] ? ic('ok', 13) : n === cur ? '<span class="sp"></span>' : '') + esc(l) + '</div>').join('') + '</div>';
 }
 function cardHtml(i){
-  const st = runState[i.ref] || {};
-  const msg = st.msg || (i.last_run && i.last_run.message && /failed|waiting|refused/.test(i.last_run.outcome || '') ? i.last_run.message : '');
-  const tone = st.busy ? '' : msg ? ((st.tone || (i.last_run && i.last_run.outcome === 'waiting' ? 'review' : 'block')) === 'review' ? 'warn' : 'bad') : 'ok';
+  const q = qmap[i.ref], st = runState[i.ref];
+  const msg = q ? '' : (st ? st.msg : (i.last_run && i.last_run.message && /failed|waiting|refused/.test(i.last_run.outcome || '') ? i.last_run.message : ''));
+  const tn = st ? st.tone : (i.last_run && i.last_run.outcome === 'waiting' ? 'review' : 'block');
+  const tone = q ? '' : msg ? (tn === 'review' ? 'warn' : 'bad') : 'ok';
   const bad = i.bad_lines.slice(0, 2).map(b => '<span class="badline">' + esc(b) + '</span>').join('');
+  const chip = q ? (q.status === 'running' ? '<span class="chip info"><span class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:2px"></span>Working on it</span>' : '<span class="chip info">' + ic('clock', 13) + 'In line · #' + q.pos + '</span>') : '';
   return '<div class="card ' + tone + '" data-ref="' + esc(i.ref) + '"><div class="ctop"><div class="who"><div class="cust">' + esc(i.customer_name || i.customer_id || 'Unknown customer') + '</div>' +
     '<div class="meta">' + esc(i.ref) + (i.date ? ' · ' + esc(dshort(i.date)) : '') + ' · ' + i.line_count + ' line' + (i.line_count === 1 ? '' : 's') + '</div></div><div class="amt">' + money(i.total) + '</div></div>' +
-    '<div class="lines">' + bad + (i.bad_lines.length > 2 ? '<span class="line">+' + (i.bad_lines.length - 2) + ' more</span>' : '') + '</div>' + stepBar(i, st) +
-    (msg ? '<div class="issues"><div class="issue ' + ((st.tone || (i.last_run && i.last_run.outcome === 'waiting' ? 'review' : 'block'))) + '">' + ic((st.tone === 'review' || (i.last_run && i.last_run.outcome === 'waiting' && !st.msg)) ? 'clock' : 'x') + '<div>' + esc(plain(msg)) + '</div></div></div>' : '') +
-    '<div class="cactions"><span class="grow"></span><button class="btn sm green" type="button" data-run="' + esc(i.ref) + '"' + (running ? ' disabled' : '') + '>' + ic('play', 16) + (msg ? 'Try again' : 'Process') + '</button></div></div>';
+    '<div class="lines">' + bad + (i.bad_lines.length > 2 ? '<span class="line">+' + (i.bad_lines.length - 2) + ' more</span>' : '') + '</div>' + stepBar(i, q) +
+    (msg ? '<div class="issues"><div class="issue ' + (tn === 'review' ? 'review' : 'block') + '">' + ic(tn === 'review' ? 'clock' : 'x') + '<div>' + esc(plain(msg)) + '</div></div></div>' : '') +
+    '<div class="cactions"><span class="grow"></span>' + (q ? chip : '<button class="btn sm green" type="button" data-run="' + esc(i.ref) + '"' + (data.live_enabled ? '' : ' disabled') + '>' + ic('play', 16) + (msg ? 'Try again' : 'Process') + '</button>') + '</div></div>';
 }
 function render(){
   if (!data) { $('view').innerHTML = loadErr ? '<div class="issue block">' + ic('x') + '<div>' + esc(loadErr) + '</div></div>' : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>'; setDock(''); return; }
@@ -377,7 +382,8 @@ function render(){
   let h = '';
   if (!data.live_enabled) h += '<div class="banner2 warn">Live processing is switched off, so nothing can be changed in Acumatica yet.</div>';
   if (!data.approve_available) h += '<div class="banner2 warn"><b>Approval is not available to the API yet.</b> Processing removes the hold, then each credit memo waits at Pending Approval until the Acumatica admin adds an Approve action to the Invoice entity (Invoices and Memos), or you approve it in Acumatica.</div>';
-  if (running) h += '<div class="runbar"><span class="spinner"></span><div><b>Processing ' + running.n + ' of ' + running.total + '</b><small>Keep this page open until it finishes.</small></div></div>';
+  const qv = Object.values(qmap), nRun = qv.filter(x => x.status === 'running').length, nWait = qv.filter(x => x.status === 'queued').length;
+  if (qv.length) h += '<div class="runbar"><span class="spinner"></span><div style="flex:1"><b>' + (nRun ? 'Working through the queue' : 'Starting the queue') + '</b><small>' + nWait + ' in line. You can close this page, it keeps going.</small></div>' + (nWait ? '<button class="btn light sm" id="stopQ" type="button">Stop</button>' : '') + '</div>';
   h += '<div class="strip3"><div class="kp ' + (by('On Hold').length ? 'hot' : '') + '"><b>' + by('On Hold').length + '</b><small>On hold</small></div><div class="kp ' + (by('Pending Approval').length ? 'hot' : '') + '"><b>' + by('Pending Approval').length + '</b><small>Awaiting approval</small></div><div class="kp ' + (by('Balanced').length ? 'hot' : '') + '"><b>' + by('Balanced').length + '</b><small>Ready to release</small></div></div>';
   const cnt = d => d ? all.filter(i => (i.date || '') >= new Date(Date.now() - d * 864e5).toISOString().slice(0, 10)).length : all.length;
   h += '<div class="rng" role="group" aria-label="Show credit memos from">' + [['30', 'Last 30 days'], ['90', 'Last 90 days'], ['all', 'All']].map(([k, l]) => '<button type="button" data-range="' + k + '" class="' + (range === k ? 'on' : '') + '">' + l + ' <small>' + cnt(DAYS[k]) + '</small></button>').join('') + '</div>';
@@ -387,10 +393,11 @@ function render(){
   }
   if (data.done && data.done.length) h += '<div class="sec ok">Released recently <span class="n">' + data.done.length + '</span></div><div class="cards">' + data.done.slice(0, 12).map(d => '<div class="card ok"><div class="ctop"><div class="who"><div class="cust">' + esc(d.customer_name || d.customer_id || 'Credit memo') + '</div><div class="meta">' + esc(d.ref) + ' · ' + esc(when(d.finished_at)) + '</div></div><div class="amt">' + money(d.total) + '</div></div><div style="margin-top:8px"><span class="chip ok">' + ic('ok', 13) + 'Released</span></div></div>').join('') + '</div>';
   $('view').innerHTML = h;
-  document.querySelectorAll('[data-run]').forEach(b => b.onclick = () => runOne(b.dataset.run, b));
+  document.querySelectorAll('[data-run]').forEach(b => b.onclick = () => queueOne(b.dataset.run, b));
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { range = b.dataset.range; render(); });
-  const total = it.reduce((s, i) => s + (i.total || 0), 0);
-  setDock(it.length ? '<div class="info"><b>' + it.length + ' waiting · ' + money(total) + '</b><small>Remove hold, approve and release. Not applied to invoices.</small></div><button class="btn green" id="goAll" type="button"' + (running || !data.live_enabled ? ' disabled' : '') + '>' + ic('play') + 'Process all (' + it.length + ')</button>' : '');
+  const st = $('stopQ'); if (st) st.onclick = stopQueue;
+  const open = it.filter(i => !qmap[i.ref]), total = open.reduce((s, i) => s + (i.total || 0), 0);
+  setDock(open.length ? '<div class="info"><b>' + open.length + ' not queued · ' + money(total) + '</b><small>Remove hold, approve and release. Not applied to invoices.</small></div><button class="btn green" id="goAll" type="button"' + (data.live_enabled ? '' : ' disabled') + '>' + ic('play') + 'Process all (' + open.length + ')</button>' : '');
   const g = $('goAll'); if (g) g.onclick = processAll;
 }
 async function load(spin){
@@ -398,40 +405,54 @@ async function load(spin){
   try { data = await bg('list'); loadErr = ''; } catch (e) { loadErr = e.message; if (spin !== false && !data) data = null; else toast(e.message, 'err'); }
   render();
 }
-$('refBtn').addEventListener('click', e => busy(e.currentTarget, () => load(false)));
+$('refBtn').addEventListener('click', e => busy(e.currentTarget, async () => { await load(false); await poll(); }));
 
-// ---------- processing ----------
-async function runRef(ref){
-  runState[ref] = { busy: true }; render();
+// ---------- the queue ----------
+// Tapping Process adds a memo to the queue and returns at once, so you can queue more while earlier ones are being done.
+// The server works through the queue in the background (it keeps going if you close the page) and this page just watches it.
+async function poll(){
+  if (pollBusy) return; pollBusy = true; clearTimeout(pollTimer);
   try {
-    const r = await bg('run', { ref });
-    if (r.status === 'complete') { delete runState[ref]; data.items = data.items.filter(i => i.ref !== ref); data.done = [{ ref, customer_name: (r.memo && r.memo.customer_name) || null, total: r.memo ? r.memo.total : null, finished_at: new Date().toISOString() }].concat(data.done || []); render(); return { ok: true }; }
-    runState[ref] = { busy: false, msg: r.message || 'It could not be processed.', tone: r.status === 'waiting' ? 'review' : 'block' }; render(); return { ok: false, message: r.message };
-  } catch (e) { runState[ref] = { busy: false, msg: e.message, tone: 'block' }; render(); return { ok: false, message: e.message }; }
+    const q = await bg('queue_status');
+    const m = {}; let pos = 0;
+    (q.items || []).forEach(it => { m[it.ref] = { status: it.status, steps: it.steps, pos: it.status === 'queued' ? ++pos : 0 }; });
+    qmap = m;
+    if (data) for (const r of q.recent || []) {
+      if (qmap[r.ref] || (applied[r.ref] && applied[r.ref] >= r.finished_at)) continue;
+      applied[r.ref] = r.finished_at;
+      if (r.outcome === 'complete') { data.items = data.items.filter(i => i.ref !== r.ref); data.done = [{ ref: r.ref, customer_name: r.customer_name, total: r.total, finished_at: r.finished_at }].concat((data.done || []).filter(d => d.ref !== r.ref)); delete runState[r.ref]; }
+      else if (/failed|waiting|refused/.test(r.outcome || '')) runState[r.ref] = { msg: r.message || 'It could not be processed.', tone: r.outcome === 'waiting' ? 'review' : 'block' };
+    }
+    render();
+  } catch (e) { /* the next poll tries again */ }
+  finally { pollBusy = false; if (Object.keys(qmap).length) pollTimer = setTimeout(poll, 3000); }
 }
-async function runOne(ref, btn){
-  if (running) return; if (!data.live_enabled) return toast('Live processing is switched off.', 'err');
-  running = { n: 1, total: 1 }; render();
-  const r = await runRef(ref); running = null; render();
-  if (r.ok) { toast('Released ' + ref, 'ok'); await load(false); } else toast(plain(r.message).slice(0, 140) || 'Could not process it.', 'err');
+async function queueOne(ref, btn){
+  if (!data.live_enabled) return toast('Live processing is switched off.', 'err');
+  await busy(btn, async () => {
+    try { await bg('queue', { refs: [ref] }); delete runState[ref]; qmap[ref] = { status: 'queued', pos: Object.keys(qmap).length + 1 }; render(); toast('Added to the queue', 'ok'); poll(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
 }
 async function processAll(){
-  const items = visible(); if (!items.length) return;
+  const items = visible().filter(i => !qmap[i.ref]); if (!items.length) return;
   const oldest = items.reduce((m, i) => (i.date && (!m || i.date < m)) ? i.date : m, ''); const periodTxt = range === 'all' ? 'ALL ages' : range === '90' ? 'the last 90 days' : 'the last 30 days';
-  const total = items.reduce((s, i) => s + (i.total || 0), 0), mins = Math.max(1, Math.ceil(items.length * 20 / 60));
+  const total = items.reduce((s, i) => s + (i.total || 0), 0), mins = Math.max(1, Math.ceil(items.length * 10 / 60));
   const yes = await confirmBox({ icon: 'play', tone: 'ok', title: 'Process ' + items.length + ' credit memo' + (items.length === 1 ? '' : 's') + '?',
-    body: 'Each one has its hold removed, is approved and is released in Acumatica. They are not applied to invoices. Keep this page open until it finishes.' + (data.approve_available ? '' : ' <b>Approval is not available to the API yet, so they will be left at Pending Approval.</b>'),
-    facts: [['Showing', periodTxt], ['Oldest memo', oldest ? dshort(oldest) : '–'], ['Credit memos', String(items.length)], ['Total', money(total)], ['Time', 'about ' + (mins <= 1 ? 'a minute' : mins + ' minutes')]], confirm: 'Process all', cancel: 'Not yet' });
+    body: 'They are added to the queue and each has its hold removed, is approved and is released in Acumatica, one after another in the background. They are not applied to invoices. You can close this page.' + (data.approve_available ? '' : ' <b>Approval is not available to the API yet, so they will be left at Pending Approval.</b>'),
+    facts: [['Showing', periodTxt], ['Oldest memo', oldest ? dshort(oldest) : '–'], ['Credit memos', String(items.length)], ['Total', money(total)], ['Time', 'about ' + (mins <= 1 ? 'a minute' : mins + ' minutes')]], confirm: 'Add to the queue', cancel: 'Not yet' });
   if (!yes) return;
-  running = { n: 0, total: items.length }; let okN = 0, failN = 0, stopMsg = '';
-  for (let n = 0; n < items.length; n++) {
-    running.n = n + 1; render();
-    const r = await runRef(items[n].ref);
-    if (r.ok) okN++; else { failN++; if (STOP_ALL.test(r.message || '')) { stopMsg = r.message; break; } }
-  }
-  running = null; render();
-  if (stopMsg) toast(plain(stopMsg).slice(0, 140), 'err'); else toast(okN + ' released' + (failN ? ', ' + failN + ' need a look' : ''), failN ? undefined : 'ok');
-  await load(false);
+  const btn = $('goAll');
+  await busy(btn, async () => {
+    try { const refs = items.map(i => i.ref).slice(0, 300); await bg('queue', { refs }); refs.forEach(r => { delete runState[r]; }); toast(refs.length + ' added to the queue', 'ok'); await poll(); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+}
+async function stopQueue(){
+  const nWait = Object.values(qmap).filter(x => x.status === 'queued').length;
+  const yes = await confirmBox({ icon: 'x', tone: 'danger', title: 'Stop the queue?', body: 'The one being worked on now will finish. The other ' + nWait + ' are taken out of the line and nothing more happens to them.', confirm: 'Stop the queue', cancel: 'Keep going' });
+  if (!yes) return;
+  try { const r = await bg('cancel_queue'); toast((r.cancelled || 0) + ' taken out of the line'); await poll(); } catch (e) { toast(e.message, 'err'); }
 }
 
 // ---------- connection check ----------
@@ -448,7 +469,6 @@ $('chkBtn').addEventListener('click', async e => {
     } catch (err) { toast(err.message, 'err'); }
   });
 });
-window.addEventListener('beforeunload', e => { if (running) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- sign-in ----------
 const MS_LOGO = '<svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><path fill="#f25022" d="M1 1h9v9H1z"/><path fill="#7fba00" d="M11 1h9v9h-9z"/><path fill="#00a4ef" d="M1 11h9v9H1z"/><path fill="#ffb900" d="M11 11h9v9h-9z"/></svg>';
@@ -463,7 +483,7 @@ async function start(){
   let me; try { me = await bg('me'); }
   catch (e) { gate('<h2>No access</h2><p>You are signed in as <b>' + esc(session.user.email) + '</b>, but this account is not set up for Bad Goods Credits. ' + esc(e.message) + '</p><button class="btn" id="so" type="button">Sign out</button>'); $('so').onclick = signOut; return; }
   $('who').textContent = me.name; $('gate').classList.add('hidden'); $('app').classList.remove('hidden');
-  load(true);
+  load(true); poll();
 }
 { const on = document.querySelector('.tabs a.on'); if (on && on.scrollIntoView) on.scrollIntoView({ inline: 'center', block: 'nearest' }); }
 start();
