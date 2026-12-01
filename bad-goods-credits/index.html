@@ -113,6 +113,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 .card.ok::before{background:var(--green)}.card.warn::before{background:#F0B429}.card.bad::before{background:var(--red)}
 .card.tap{cursor:pointer}.card.tap:active{transform:scale(.995)}
 .card.leaving{animation:out .25s ease both}
+.ctop{cursor:pointer}.ctop .amt{display:flex;align-items:center;gap:8px}.cx{display:inline-block;color:var(--ink3,#7a8499);font-size:20px;line-height:1;transition:transform .2s}.card.open .cx{transform:rotate(90deg)}
+.items{margin-top:12px;border-top:1px dashed var(--line);padding-top:8px}.items .it{display:flex;gap:10px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line2);font-size:13.5px}.items .it:last-child{border-bottom:0}
+.items .it .d{flex:1;min-width:0;overflow-wrap:anywhere}.items .it.b .d{color:#7a5200;font-weight:700}.items .it .q{color:var(--ink2);white-space:nowrap;font-size:12.5px;min-width:36px;text-align:right}.items .it .a{font-weight:700;white-space:nowrap}
+.items .none{color:var(--ink2);font-size:13px;padding:6px 0}
 @keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes out{to{opacity:0;transform:translateX(24px);height:0;margin:0;padding:0}}
 .ctop{display:flex;gap:10px;align-items:flex-start}
@@ -359,7 +363,7 @@ let qmap = {};            // ref -> { status: 'queued' | 'running', pos, steps }
 let runState = {};        // ref -> { msg, tone }: the last outcome that needs a look
 let applied = {};         // ref -> finished_at of the last finished run already applied here
 let pollTimer = null, pollBusy = false;
-let openY = {}, openM = {};   // which years / months are expanded (the newest is open by default)
+let openY = {}, openM = {}, openC = {};   // which years / months are expanded (the newest is open by default)
 const DAYS = { '30': 30, '90': 90, all: 0 };
 const KEYS = ['remove_hold', 'approve', 'release'];
 // What is on screen: newest first, limited to the chosen age. Process all only ever acts on this list.
@@ -382,8 +386,10 @@ function cardHtml(i){
   const tone = q ? '' : (dups.length || msg) ? (!dups.length && tn === 'review' ? 'warn' : 'bad') : 'ok';
   const bad = i.bad_lines.slice(0, 2).map(b => '<span class="badline">' + esc(b) + '</span>').join('');
   const chip = q ? (q.status === 'running' ? '<span class="chip info"><span class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:2px"></span>Working on it</span>' : '<span class="chip info">' + ic('clock', 13) + 'In line · #' + q.pos + '</span>') : '';
-  return '<div class="card ' + tone + '" data-ref="' + esc(i.ref) + '"><div class="ctop"><div class="who"><div class="cust">' + esc(i.customer_name || i.customer_id || 'Unknown customer') + '</div>' +
-    '<div class="meta">' + esc(i.ref) + (i.date ? ' · ' + esc(dshort(i.date)) : '') + ' · ' + i.line_count + ' line' + (i.line_count === 1 ? '' : 's') + '</div></div><div class="amt">' + money(i.total) + '</div></div>' +
+  const isOpen = !!openC[i.ref], its = i.lines || [];
+  const items = isOpen ? '<div class="items">' + (its.length ? its.map(l => '<div class="it' + (/bad/i.test(l.descr) ? ' b' : '') + '"><div class="d">' + esc(l.descr || '(no description)') + '</div><div class="q">× ' + esc(String(l.qty)) + '</div><div class="a">' + money(l.amount) + '</div></div>').join('') + (i.line_count > its.length ? '<div class="none">+' + (i.line_count - its.length) + ' more lines</div>' : '') : '<div class="none">No lines to show.</div>') + '</div>' : '';
+  return '<div class="card ' + tone + (isOpen ? ' open' : '') + '" data-ref="' + esc(i.ref) + '"><div class="ctop" data-open="' + esc(i.ref) + '" role="button" tabindex="0" aria-expanded="' + isOpen + '"><div class="who"><div class="cust">' + esc(i.customer_name || i.customer_id || 'Unknown customer') + '</div>' +
+    '<div class="meta">' + esc(i.ref) + (i.date ? ' · ' + esc(dshort(i.date)) : '') + ' · ' + i.line_count + ' line' + (i.line_count === 1 ? '' : 's') + '</div></div><div class="amt">' + money(i.total) + '<span class="cx">›</span></div></div>' + items +
     '<div class="lines">' + bad + (i.bad_lines.length > 2 ? '<span class="line">+' + (i.bad_lines.length - 2) + ' more</span>' : '') + '</div>' + (i.no_number ? '<div class="nonum">No number found after Bad Goods</div>' : '') + stepBar(i, q) +
     (dups.length ? '<div class="issues"><div class="issue block">' + ic('x') + '<div><b>Repeated number</b>' + dups.slice(0, 2).map(c => 'Number ' + esc(c.number) + ' is also on ' + esc(c.ref) + (c.date ? ' (' + esc(dshort(c.date)) + ')' : '') + '.').join(' ') + ' The same number cannot be used twice within 2 years. Fix it on the memo in Acumatica, then Refresh.</div></div></div>' : '') +
     (msg ? '<div class="issues"><div class="issue ' + (tn === 'review' ? 'review' : 'block') + '">' + ic(tn === 'review' ? 'clock' : 'x') + '<div>' + esc(plain(msg)) + '</div></div></div>' : '') +
@@ -421,6 +427,7 @@ function render(){
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { range = b.dataset.range; render(); });
   document.querySelectorAll('[data-y]').forEach(b => b.onclick = () => { openY[b.dataset.y] = b.getAttribute('aria-expanded') !== 'true'; render(); });
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { openM[b.dataset.m] = b.getAttribute('aria-expanded') !== 'true'; render(); });
+  document.querySelectorAll('[data-open]').forEach(b => { const go = () => { openC[b.dataset.open] = !openC[b.dataset.open]; render(); }; b.onclick = go; b.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
   const st = $('stopQ'); if (st) st.onclick = stopQueue;
   const open = it.filter(i => !qmap[i.ref] && !(i.dups || []).length), total = open.reduce((s, i) => s + (i.total || 0), 0);
   setDock(open.length ? '<div class="info"><b>' + open.length + ' not queued · ' + money(total) + '</b><small>Remove hold, approve and release. Not applied to invoices.</small></div><button class="btn green" id="goAll" type="button"' + (canGo() ? '' : ' disabled') + '>' + ic('play') + 'Process all (' + open.length + ')</button>' : '');
