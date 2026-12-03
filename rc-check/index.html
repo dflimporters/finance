@@ -192,6 +192,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .viewer img{max-width:100%;max-height:100%;object-fit:contain}
 .hist-row{display:flex;gap:10px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
 .hist-row:first-child{border-top:0}.hist-row .who{flex:1;min-width:0}
+.rcrow-acts{display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap}.rcrow-acts .grow{flex:1}.wsearch{position:sticky;top:0;z-index:5;background:var(--bg,#F3F5FA);padding-bottom:2px}.wsearch .search{margin:0 0 10px}.wnote{margin:2px 2px 10px}.issue.info{background:var(--blue-t);color:var(--ink2)}
 .search{width:100%;height:46px;border:1px solid var(--line2);border-radius:12px;padding:0 14px;font:15px var(--bf);margin:6px 0 10px;background:#fff}
 .empty{text-align:center;color:var(--ink2);padding:34px 14px;background:var(--card);border:1px dashed var(--line2);border-radius:var(--r)}
 .empty .eic{width:46px;height:46px;border-radius:50%;background:#E6EAF3;display:grid;place-items:center;margin:0 auto 10px;color:var(--ink2)}
@@ -240,7 +241,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 
 <main class="page hidden" id="app">
   <div class="phead">
-    <div><h1>RC Returns</h1><p>Scan the invoices that came back. We check them and do the Acumatica work.</p></div>
+    <div><h1>RC Returns</h1><p>Scan the invoices or RCs that came back. We check them and do the Acumatica work.</p></div>
     <button class="linkbtn" id="histBtn" type="button"><svg class="ic" width="16" height="16"><use href="#i-hist"/></svg>History</button>
   </div>
   <div class="seg" id="seg" role="tablist">
@@ -351,7 +352,7 @@ const ISSUE_TITLE = {
   CIRCLED_AMBIGUOUS:'Check the circled number', OVER_INVOICED:'RC returns more than was invoiced', NOT_ON_INVOICE:'Item was not on the invoice', RC_NOT_OPEN:'RC is not open',
   INVOICE_NOT_FOUND:'Invoice not found', RC_LINES_UNAVAILABLE:"Couldn't read the RC", CUSTOMER_PATTERN:'Frequent returns', PRINTED_QTY_MISMATCH:'Printed quantity differs',
   PAPER_EXPECTS_NOT_ON_RC:'Paper shows an item the RC is missing', ITEM_ON_PAGE_NOT_ON_RC:'A marked line could not be matched', HANDWRITTEN_EXTRA:'Handwritten item not on the invoice',
-  PAGE_NO_INVOICE_NO:"Couldn't read the invoice number", PAPER_UNREADABLE:"Couldn't read the lines", NOT_ON_PAGE:'Item not found on the photo'
+  RC_NUMBER_UNSURE:'Check the RC number', PAGE_NO_INVOICE_NO:"Couldn't read the invoice number", PAPER_UNREADABLE:"Couldn't read the lines", NOT_ON_PAGE:'Item not found on the photo'
 };
 const STEP_SHORT = { 'Remove hold on the RC':'Releasing the RC','Approve the RC':'Approving the RC','Create the receipt':'Creating the receipt',
   'Remove hold on the shipment and enter the counted quantities':'Entering the quantities','Confirm the shipment':'Confirming the shipment','Prepare the credit memo':'Preparing the credit memo',
@@ -361,7 +362,7 @@ const plain = m => String(m || '').replace(/\s+/g, ' ').trim();
 
 // ---------- state ----------
 let ME = null, view = 'scan', inbox = [], inboxLoaded = false, qs = null, procTimer = null, badgeTimer = null, wait = null;
-let uploads = [], upActive = 0, batchId = null, upNote = '', refreshT = 0;
+let uploads = [], upActive = 0, batchId = null, upNote = '', refreshT = 0, nextRc = null;
 
 // ---------- shell ----------
 function setDock(html){ const d = $('dock'); if (!html) { d.classList.add('hidden'); $('dockIn').innerHTML = ''; return; } $('dockIn').innerHTML = html; d.classList.remove('hidden'); }
@@ -377,6 +378,7 @@ function emptyBox(icn, title, text){ return '<div class="empty"><div class="eic"
 // ---------- SCAN ----------
 const okCards = () => inbox.filter(i => !i.needs_choice && i.verdict === 'clear');
 const lookCards = () => inbox.filter(i => i.needs_choice || i.verdict !== 'clear');
+const refLine = i => i.rc_only ? 'RC ' + esc(i.rc_nbr || '?') + (i.invoice_ref ? ' · Invoice ' + esc(i.invoice_ref) : ' · No invoice scanned') : (i.rc_nbr ? 'RC ' + esc(i.rc_nbr) + ' · ' : '') + 'Invoice ' + esc(i.invoice_ref || '?');
 function cardHtml(i){
   const tone = i.needs_choice ? 'warn' : i.verdict === 'clear' ? 'ok' : i.verdict === 'blocked' ? 'bad' : 'warn';
   const chip = i.needs_choice ? '<span class="chip warn">' + ic('warn', 13) + 'Pick the RC</span>' : i.verdict === 'clear' ? '<span class="chip ok">' + ic('ok', 13) + 'Ready</span>' : i.verdict === 'blocked' ? '<span class="chip bad">' + ic('x', 13) + 'Fix first</span>' : '<span class="chip warn">' + ic('warn', 13) + 'Needs a look</span>';
@@ -389,29 +391,29 @@ function cardHtml(i){
     if (i.issues.length) body += '<div class="issues">' + i.issues.slice(0, 3).map(s => '<div class="issue ' + s.level + '">' + ic(s.level === 'block' ? 'x' : 'warn') + '<div><b>' + esc(ISSUE_TITLE[s.code] || 'Needs a look') + '</b>' + esc(s.text) + '</div></div>').join('') + (i.issues.length > 3 ? '<div class="meta">+' + (i.issues.length - 3) + ' more. Tap to see all.</div>' : '') + '</div>';
   }
   return '<div class="card ' + tone + (i.needs_choice ? '' : ' tap') + '" data-id="' + esc(i.check_id) + '"><div class="ctop"><div class="who"><div class="cust">' + esc(i.customer_name || (i.needs_choice ? 'Which customer?' : 'No RC found')) + '</div>' +
-    '<div class="meta">' + (i.rc_nbr ? 'RC ' + esc(i.rc_nbr) + ' · ' : '') + 'Invoice ' + esc(i.invoice_ref || '?') + '</div></div>' +
-    (i.needs_choice ? '' : '<div class="amt">' + money(i.credit_estimate) + '</div>') + '</div><div style="margin-top:8px;display:flex;gap:8px;align-items:center">' + chip + '<span class="grow" style="flex:1"></span>' +
+    '<div class="meta">' + refLine(i) + '</div></div>' +
+    (i.needs_choice ? '' : '<div class="amt">' + money(i.credit_estimate) + '</div>') + '</div><div style="margin-top:8px;display:flex;gap:8px;align-items:center">' + chip + (i.rc_only ? '<span class="chip info">RC only</span>' : '') + '<span class="grow" style="flex:1"></span>' +
     '<button class="ibtn" type="button" data-del="' + esc(i.check_id) + '" aria-label="Delete this scan">' + ic('trash') + '</button></div>' + body + '</div>';
 }
 function uploadPanel(){
   if (!uploads.length) return '';
   const total = uploads.length, done = uploads.filter(u => u.status === 'done' || u.status === 'error').length, found = uploads.reduce((s, u) => s + (u.found || 0), 0), errs = uploads.filter(u => u.status === 'error').length;
   const running = done < total;
-  const head = running ? '<span class="spinner"></span><div style="flex:1"><b>Reading ' + Math.min(done + 1, total) + ' of ' + total + '</b><small>' + found + ' invoice' + (found === 1 ? '' : 's') + ' found so far. You can keep this page open.</small></div>'
-    : '<span class="chip ' + (errs ? 'warn' : 'ok') + '">' + ic(errs ? 'warn' : 'ok', 13) + 'Done</span><div style="flex:1"><b>' + found + ' invoice' + (found === 1 ? '' : 's') + ' read</b><small>' + (upNote ? esc(upNote) : errs ? errs + ' file' + (errs === 1 ? '' : 's') + " couldn't be read. Tap Retry." : 'Check the cards below.') + '</small></div><button class="linkbtn" id="upClear" type="button">Dismiss</button>';
+  const head = running ? '<span class="spinner"></span><div style="flex:1"><b>Reading ' + Math.min(done + 1, total) + ' of ' + total + '</b><small>' + found + ' found so far. You can keep this page open.</small></div>'
+    : '<span class="chip ' + (errs ? 'warn' : 'ok') + '">' + ic(errs ? 'warn' : 'ok', 13) + 'Done</span><div style="flex:1"><b>' + found + ' read</b><small>' + (upNote ? esc(upNote) : errs ? errs + ' file' + (errs === 1 ? '' : 's') + " couldn't be read. Tap Retry." : 'Check the cards below.') + '</small></div><button class="linkbtn" id="upClear" type="button">Dismiss</button>';
   const rows = uploads.map((u, n) => '<div class="file">' + (u.status === 'reading' || u.status === 'prep' ? '<span class="spinner" style="width:15px;height:15px;border-width:2.5px"></span>' : u.status === 'done' ? '<span style="color:var(--green)">' + ic('ok', 17) + '</span>' : u.status === 'error' ? '<span style="color:var(--red)">' + ic('warn', 17) + '</span>' : '<span style="color:var(--ink3)">' + ic('clock', 17) + '</span>') +
-    '<span class="nm">' + esc(u.name) + '</span><span class="st ' + (u.status === 'done' ? 'ok' : u.status === 'error' ? 'err' : '') + '">' + (u.status === 'prep' ? 'Preparing' : u.status === 'reading' ? 'Reading' : u.status === 'done' ? (u.found ? u.found + ' invoice' + (u.found === 1 ? '' : 's') : 'No invoice') : u.status === 'error' ? esc(u.error || 'Failed') : 'Waiting') + '</span>' +
+    '<span class="nm">' + esc(u.name) + '</span><span class="st ' + (u.status === 'done' ? 'ok' : u.status === 'error' ? 'err' : '') + '">' + (u.status === 'prep' ? 'Preparing' : u.status === 'reading' ? 'Reading' : u.status === 'done' ? (u.found ? u.found + (u.found === 1 ? ' item' : ' items') : 'Nothing found') : u.status === 'error' ? esc(u.error || 'Failed') : 'Waiting') + '</span>' +
     (u.status === 'error' ? '<button class="linkbtn" data-retry="' + n + '" type="button">Retry</button>' : '') + '</div>').join('');
   return '<div class="panel"><div class="ph">' + head + '</div><div class="pbar"><i style="width:' + Math.round(done / total * 100) + '%"></i></div>' + (total > 1 || errs ? '<div class="files">' + rows + '</div>' : '') + '</div>';
 }
 function renderScan(){
   if (view !== 'scan') return;
   const look = lookCards(), ok = okCards();
-  let h = '<div class="hero" id="hero"><h2>Scan invoices</h2><p>Add as many as you like. Photos or PDFs. We work out which RC each one belongs to.</p><div class="row">' +
+  let h = '<div class="hero" id="hero"><h2>Scan invoices or RCs</h2><p>Add as many as you like. Photos or PDFs of invoices or RC sheets. We work out which RC each one belongs to.</p><div class="row">' +
     '<button class="btn white" id="pickBtn" type="button">' + ic('up') + 'Choose photos or PDFs</button><button class="btn light" id="camBtn" type="button">' + ic('cam') + 'Take a photo</button></div></div>';
   h += '<div id="upBox">' + uploadPanel() + '</div>';
   if (!inboxLoaded) h += loadingCards();
-  else if (!inbox.length && !uploads.length) h += emptyBox('file', 'Nothing scanned yet', 'Scanned invoices show up here, ready to process.');
+  else if (!inbox.length && !uploads.length) h += emptyBox('file', 'Nothing scanned yet', 'Scanned invoices and RCs show up here, ready to process.');
   else {
     if (look.length) h += '<div class="sec warn">Needs a look <span class="n">' + look.length + '</span></div><div class="cards">' + look.map(cardHtml).join('') + '</div>';
     if (ok.length) h += '<div class="sec ok">Ready to process <span class="n">' + ok.length + '</span></div><div class="cards">' + ok.map(cardHtml).join('') + '</div>';
@@ -465,10 +467,11 @@ async function prepare(f){
   } finally { URL.revokeObjectURL(url); }
 }
 function addFiles(list){
+  const forRc = nextRc; nextRc = null;
   const files = Array.from(list || []).filter(f => /^image\//.test(f.type) || f.type === 'application/pdf' || /\.(pdf|jpe?g|png|webp|heic)$/i.test(f.name));
   if (!files.length) return;
   if (!batchId || !uploads.some(u => u.status === 'queued' || u.status === 'reading' || u.status === 'prep')) { uploads = []; batchId = uuid(); upNote = ''; }
-  files.forEach(f => uploads.push({ name: f.name || 'Photo', file: f, status: 'queued', found: 0 }));
+  files.forEach(f => uploads.push({ name: f.name || 'Photo', file: f, status: 'queued', found: 0, rc: forRc }));
   if (view !== 'scan') setView('scan'); else renderScan();
   pump();
 }
@@ -483,9 +486,9 @@ async function readOne(u){
   try {
     const f = await prepare(u.file); u.status = 'reading'; updateUploadBox();
     let res;
-    try { res = await rc('analyze', { batch_id: batchId, files: [f] }); }
-    catch (e) { if (/No connection|Failed to send/i.test(e.message)) { await sleep(2000); res = await rc('analyze', { batch_id: batchId, files: [f] }); } else throw e; }
-    u.found = (res.items || []).length; u.status = 'done'; if (!u.found && res.note) u.error = res.note;
+    try { res = await rc('analyze', { batch_id: batchId, files: [f], rc_nbr: u.rc || undefined }); }
+    catch (e) { if (/No connection|Failed to send/i.test(e.message)) { await sleep(2000); res = await rc('analyze', { batch_id: batchId, files: [f], rc_nbr: u.rc || undefined }); } else throw e; }
+    u.found = (res.items || []).length; u.status = 'done'; if (res.note) { u.error = res.note; if (!upNote) upNote = res.note; }
     refreshSoon();
   } catch (e) { u.status = 'error'; u.error = plain(e.message).slice(0, 80); }
   updateUploadBox();
@@ -520,13 +523,13 @@ function removeCards(ids){
 // ---- detail sheet ----
 async function openDetail(id){
   const i = inbox.find(x => x.check_id === id); if (!i) return;
-  const body0 = '<div class="meta">' + (i.rc_nbr ? 'RC ' + esc(i.rc_nbr) + ' · ' : '') + 'Invoice ' + esc(i.invoice_ref || '?') + '</div><div style="margin:12px 0"><span class="spinner"></span> Loading…</div>';
-  const sh = sheet(esc(i.customer_name || 'Invoice ' + (i.invoice_ref || '')), body0, '');
+  const body0 = '<div class="meta">' + refLine(i) + '</div><div style="margin:12px 0"><span class="spinner"></span> Loading…</div>';
+  const sh = sheet(esc(i.customer_name || (i.rc_only ? 'RC ' + (i.rc_nbr || '') : 'Invoice ' + (i.invoice_ref || ''))), body0, '');
   try {
     const d = await rc('get', { check_id: id });
     const photos = (d.photo_urls || []).map((p, n) => p.media_type === 'application/pdf' ? '<a href="' + esc(p.url) + '" target="_blank" rel="noopener">' + ic('file', 26) + '<span>PDF</span></a>' : '<button type="button" data-zoom="' + esc(p.url) + '" aria-label="View photo ' + (n + 1) + '"><img src="' + esc(p.url) + '" alt="Scan ' + (n + 1) + '"></button>').join('');
     const total = i.lines.reduce((s, l) => s + (l.amount || 0), 0);
-    sh.el.querySelector('.sh-b').innerHTML = '<div class="meta">' + (i.rc_nbr ? 'RC ' + esc(i.rc_nbr) + ' · ' : '') + 'Invoice ' + esc(i.invoice_ref || '?') + '</div>' +
+    sh.el.querySelector('.sh-b').innerHTML = '<div class="meta">' + refLine(i) + '</div>' + (i.rc_only ? '<div class="issue info" style="margin-top:10px">' + ic('file') + '<div>No invoice was scanned. The credit uses the quantities on the RC as they are.</div></div>' : '') +
       (photos ? '<div class="photos">' + photos + '</div>' : '') +
       (i.lines.length ? '<table class="tbl"><tbody>' + i.lines.map(l => '<tr><td>' + esc(l.name) + (l.free ? ' <span class="chip">Free goods</span>' : '') + '<div class="meta">Credit ' + num(l.qty) + (l.of > l.qty ? ' of ' + num(l.of) + ' invoiced' : '') + '</div></td><td class="r">' + (l.amount == null ? '' : money(l.amount)) + '</td></tr>').join('') + '</tbody><tfoot><tr><td>Credit (tax included)</td><td class="r">' + money(i.credit_estimate != null ? i.credit_estimate : total) + '</td></tr></tfoot></table>' : '') +
       (i.issues.length ? '<div class="issues" style="margin-top:12px">' + i.issues.map(s => '<div class="issue ' + s.level + '">' + ic(s.level === 'block' ? 'x' : 'warn') + '<div><b>' + esc(ISSUE_TITLE[s.code] || 'Needs a look') + '</b>' + esc(s.text) + '</div></div>').join('') + '</div>' : '');
@@ -606,15 +609,55 @@ function setBadge(n){ const b = $('procBadge'); b.textContent = n; b.classList.t
 async function updateBadge(){ try { const q = await proc('queue_status'); setBadge(q.counts.running + q.counts.queued); } catch (e) {} }
 
 // ---------- WAITING RCs ----------
+let waitQ = '', waitTimer = null, waitSeq = 0, waitHits = null;
+const rcRowChip = r => {
+  const c = r.check;
+  if (c && c.process_status === 'done') return '<span class="chip ok">' + ic('ok', 13) + 'Processed</span>';
+  if (c && (c.process_status === 'queued' || c.process_status === 'running')) return '<span class="chip info">Processing</span>';
+  if (c && c.status === 'confirmed') return '<span class="chip info">Approved</span>';
+  if (c) return '<span class="chip ok">' + ic('ok', 13) + 'Scanned</span>';
+  if (!isOpen(r)) return '<span class="chip">' + esc(r.status || '') + '</span>';
+  return '<span class="chip warn">' + ic('clock', 13) + 'Waiting for the invoice</span>';
+};
+const isOpen = r => r.open !== undefined ? r.open : ['On Hold', 'Pending Approval', 'Open'].includes(r.status);
+const rcCanAct = r => isOpen(r) && !(r.check && (r.check.process_status === 'done' || r.check.process_status === 'queued' || r.check.process_status === 'running' || r.check.status === 'confirmed'));
+function rcRow(r){
+  const c = r.check, act = rcCanAct(r);
+  return '<div class="card ' + (c ? 'ok' : isOpen(r) ? 'warn' : '') + '"><div class="ctop"><div class="who"><div class="cust">' + esc(r.customer_name || r.customer) + '</div><div class="meta">RC ' + esc(r.order_nbr) + ' · Invoice ' + esc(r.invoice_ref || r.description || '?') + (r.order_date ? ' · ' + esc(r.order_date) : '') + '</div></div><div class="amt">' + money(r.order_total) + '</div></div>' +
+    '<div class="rcrow-acts">' + rcRowChip(r) + '<span class="grow"></span>' + (act ? '<button class="btn sm ghost" type="button" data-wscan="' + esc(r.order_nbr) + '">' + ic('cam', 16) + 'Scan</button><button class="btn sm green" type="button" data-wgo="' + esc(r.order_nbr) + '">' + ic('play', 16) + (c ? 'Review' : 'Process') + '</button>' : '') + '</div></div>';
+}
+function drawWait(){
+  const box = $('wl'); if (!box) return;
+  const q = waitQ.trim(), list = q.length >= 2 ? waitHits : (wait ? wait.rcs : []);
+  if (list === null) { box.innerHTML = '<div class="skel"></div><div class="skel"></div>'; return; }
+  box.innerHTML = list.length
+    ? '<div class="meta wnote">' + (q.length >= 2 ? (list.length + ' found. Process an RC without scanning its invoice, or scan the invoice for it.') : 'Open RCs in Acumatica. Scan the invoice for each one, or tap Process to approve an RC on its own.') + '</div><div class="cards">' + list.map(rcRow).join('') + '</div>'
+    : (q.length >= 2 ? emptyBox('list', 'No RC found', 'Try the RC number, the invoice number or part of the customer name.') : emptyBox('ok', 'No RCs are waiting', 'Everything open has been dealt with. Search above to find any RC.'));
+  box.querySelectorAll('[data-wscan]').forEach(b => b.onclick = () => { nextRc = b.dataset.wscan; $('fPick').value = ''; $('fPick').click(); });
+  box.querySelectorAll('[data-wgo]').forEach(b => b.onclick = () => busy(b, async () => {
+    try {
+      const r = await rc('start_rc', { rc_nbr: b.dataset.wgo }), card = r.card;
+      inbox = [card].concat(inbox.filter(x => x.check_id !== card.check_id));
+      [wait && wait.rcs, waitHits].forEach(l => (l || []).forEach(x => { if (x.order_nbr === card.rc_nbr) x.check = { id: card.check_id, status: 'analysed', verdict: card.verdict }; }));
+      drawWait(); openDetail(card.check_id);
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+}
+async function runWaitSearch(){
+  const q = waitQ.trim(), seq = ++waitSeq;
+  if (q.length < 2) { waitHits = null; drawWait(); return; }
+  waitHits = null; drawWait();
+  try { const r = await rc('find_rc', { q }); if (seq !== waitSeq || view !== 'wait') return; waitHits = r.rcs || []; }
+  catch (e) { if (seq !== waitSeq) return; waitHits = []; toast(e.message, 'err'); }
+  drawWait();
+}
 async function showWait(){
-  $('view').innerHTML = loadingCards(); setDock('');
+  $('view').innerHTML = loadingCards(); setDock(''); waitQ = ''; waitHits = null;
   try { wait = await rc('queue'); } catch (e) { $('view').innerHTML = '<div class="issue block">' + ic('x') + '<div>' + esc(e.message) + '</div></div>'; return; }
   if (view !== 'wait') return;
-  const list = wait.rcs;
-  $('view').innerHTML = list.length ? '<div class="meta" style="margin:0 2px 10px">Open RCs in Acumatica. Scan the invoice for each one.</div><div class="cards">' + list.map(r => {
-    const c = r.check; const chip = !c ? '<span class="chip warn">' + ic('clock', 13) + 'Waiting for the invoice</span>' : c.process_status === 'done' ? '<span class="chip ok">' + ic('ok', 13) + 'Processed</span>' : c.status === 'confirmed' ? '<span class="chip info">Approved</span>' : '<span class="chip ok">' + ic('ok', 13) + 'Scanned</span>';
-    return '<div class="card ' + (c ? 'ok' : 'warn') + '"><div class="ctop"><div class="who"><div class="cust">' + esc(r.customer_name || r.customer) + '</div><div class="meta">RC ' + esc(r.order_nbr) + ' · Invoice ' + esc(r.invoice_ref || r.description || '?') + '</div></div><div class="amt">' + money(r.order_total) + '</div></div><div style="margin-top:8px">' + chip + '</div></div>';
-  }).join('') + '</div>' : emptyBox('ok', 'No RCs are waiting', 'Everything open has been dealt with.');
+  $('view').innerHTML = '<div class="wsearch"><input class="search" id="wq" type="search" inputmode="search" placeholder="Search RC, invoice or customer" autocomplete="off" aria-label="Search RCs"></div><div id="wl"></div>';
+  $('wq').addEventListener('input', e => { waitQ = e.target.value; clearTimeout(waitTimer); if (waitQ.trim().length < 2) { waitSeq++; waitHits = null; drawWait(); } else waitTimer = setTimeout(runWaitSearch, 300); });
+  drawWait();
 }
 
 // ---------- HISTORY (behind a button) ----------
