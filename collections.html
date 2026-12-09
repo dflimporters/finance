@@ -98,6 +98,8 @@ tr.det>td{padding:0;background:#FBFCFE;text-align:left;white-space:normal}
 .det th{background:#F5F7FB;font-size:10px}.det td{padding:6px 9px}
 .det tr.crow{cursor:pointer}.det tr.crow:hover td{background:#F7F9FD}.det tr.crow.open td{background:#EEF3FC}
 .det tr.tot td{font-weight:700;background:#F5F7FB}
+#repTable>tbody>tr.tot td{font-weight:700;background:#EEF3FC;border-top:1px solid #C9D4EE;cursor:default}
+#repTable>tbody>tr:not(.tot)+tr.tot td{border-top:2px solid var(--navy2)}
 .det tr.docs>td{background:#FBFCFE;padding:4px 10px 12px 30px}
 .det .docs table{font-size:12.5px}
 .det .note{color:var(--ink3);font-size:12px;margin:4px 0 0}
@@ -370,11 +372,31 @@ function render(){
   // before the month but entered late). The month-start figure and the late payments are still calculated, just not shown.
   const acc = { rep: r => (r.rep_code || '~').toLowerCase(), target: r => r.adjusted_target * r.rate, disc: r => r.small_adj * r.rate, nw: r => r.new_target * r.rate, actual: r => act(r) * r.rate,
     pct: r => r.adjusted_target > 0 ? act(r) / r.adjusted_target : -1, gap: r => (r.adjusted_target - act(r)) * r.rate, unap: r => ua(r) * r.rate };
-  const list = rows.filter(r => r.target || r.actual_total || ua(r)).sort((a, b) => {
+  const list = rows.filter(r => r.target || r.new_target || r.adjusted_target || r.actual_total || ua(r)).sort((a, b) => {
     const f = acc[SORT.key] || acc.target, x = f(a), y = f(b), c = typeof x === 'string' ? x.localeCompare(y) : x - y;
     return c ? c * SORT.dir : String(a.rep_code).localeCompare(String(b.rep_code));
   });
   const th = (key, label, cls) => '<th class="sortable ' + (cls || '') + '" data-sort="' + key + '">' + label + (SORT.key === key ? (SORT.dir < 0 ? ' ▼' : ' ▲') : '') + '</th>';
+
+  // Totals of the reps shown (so they follow the rep filter): one row per currency, plus a J$-equivalent row when both are
+  // present (USD converted at the month's frozen rate, like the company card).
+  const totals = (cur) => {
+    const rs = list.filter(r => !cur || r.currency === cur), f = x => rs.reduce((s, r) => s + x(r) * (cur ? 1 : r.rate), 0);
+    return { n:rs.length, t:f(r => r.adjusted_target), nw:f(r => r.new_target), cr:f(r => r.credit_adj + r.wo_adj), disc:f(r => r.small_adj),
+      on:f(r => r.actual_targeted), other:f(r => r.actual_other), u:f(ua), a:f(act) };
+  };
+  const totRow = (label, curLabel, T) => '<tr class="tot"><td><b>' + label + '</b> <small style="color:var(--ink3)">' + T.n + ' rep' + (T.n === 1 ? '' : 's') + '</small></td><td>' + curLabel + '</td>' +
+    '<td class="ctr"><b>' + fmt0(T.t) + '</b></td>' +
+    '<td class="hide-m ctr">' + (T.nw >= 0.5 ? '+' + fmt0(T.nw) : '') + '</td>' +
+    '<td class="hide-m ctr">' + (T.cr >= 0.5 ? '-' + fmt0(T.cr) : '') + '</td>' +
+    '<td class="hide-m ctr">' + (T.disc >= 0.5 ? '-' + fmt0(T.disc) : '') + '</td>' +
+    '<td class="hide-m ctr">' + fmt0(T.on) + '</td><td class="hide-m">' + fmt0(T.other) + '</td>' +
+    (latest ? '<td class="hide-m ctr">' + (T.u ? fmt0(T.u) : '') + '</td>' : '') +
+    '<td class="ctr"><b>' + fmt0(T.a) + '</b></td><td>' + pctHtml(T.a, T.t) + '</td>' +
+    '<td class="hide-m ' + (T.t - T.a <= 0 ? 'neg' : '') + '">' + fmt0(T.t - T.a) + '</td></tr>';
+  const curs = ['JMD', 'USD'].filter(c => list.some(r => r.currency === c));
+  const totalsHtml = !list.length ? '' : curs.map(c => totRow('Total ' + c, c, totals(c))).join('') + (curs.length > 1 ? totRow('Total (J$ equivalent)', 'J$', totals(null)) : '');
+
   $('repTable').innerHTML = '<tr>' + th('rep', 'Rep') + '<th>Cur</th>' + th('target', 'Target', 'ctr" title="' + TARGET_TIP) + th('nw', 'New this month', 'hide-m ctr" title="' + NEW_TIP) + '<th class="hide-m ctr">Credits / write-offs</th>' + th('disc', 'Cash discounts', 'hide-m ctr" title="' + DISC_TIP) +
     '<th class="hide-m ctr">On targeted invoices</th><th class="hide-m">Early / other</th>' +
     (latest ? th('unap', count ? 'Unapplied' : 'Unapplied (memo)', 'hide-m ctr') : '') +
@@ -392,7 +414,7 @@ function render(){
         '<td class="ctr"><b>' + fmt0(a) + '</b></td><td>' + pctHtml(a, r.adjusted_target) + '</td>' +
         '<td class="hide-m ' + (r.adjusted_target - a <= 0 ? 'neg' : '') + '">' + fmt0(r.adjusted_target - a) + '</td></tr>' +
         (open ? '<tr class="det"><td colspan="' + cols + '">' + detailHtml(r, count, latest, cols) + '</td></tr>' : '');
-    }).join('') || '<tr><td colspan="12" class="empty">No targets for this selection.</td></tr>');
+    }).join('') || '<tr><td colspan="12" class="empty">No targets for this selection.</td></tr>') + totalsHtml;
 
   const rec = rows.some(r => r.reconstructed);
   $('foot').textContent = 'Target = ' + TARGET_TIP + ' Collected = all cash received in the month, early payments included, voids deducted. ' +
